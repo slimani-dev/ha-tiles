@@ -49,6 +49,7 @@ class HaTile extends QuickMenuToggle {
         this.menu.box.remove_child(this._section.actor);
         this._scroll = new St.ScrollView({
             style_class: 'haqs-scroll vfade',
+            overlay_scrollbars: true,
             hscrollbar_policy: St.PolicyType.NEVER,
             vscrollbar_policy: St.PolicyType.AUTOMATIC,
             child: this._section.actor,
