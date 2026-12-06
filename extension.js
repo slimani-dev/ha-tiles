@@ -139,6 +139,7 @@ class HaTile extends QuickMenuToggle {
 
         const sections = client.registryLoaded ? this._resolve() : [];
         this._sectionsKey = JSON.stringify(sections.map(s => [s.ref, s.entities]));
+        this._snapshotMembership();
         this._toggleIds = sections.flatMap(s => s.entities).filter(id => E.domainOf(id) === 'light');
 
         sections.forEach((section, index) => {
@@ -172,10 +173,31 @@ class HaTile extends QuickMenuToggle {
         this._items.push(item);
     }
 
+    // What decides which entities a section lists and in which order: the entity exists, is (un)available, and
+    // its friendly name (sections are sorted by it). A state change that touches none of them (the usual one: a
+    // sensor value, a light's brightness) cannot move an entity between sections.
+    _membershipOf(id) {
+        const st = this._ctx.client.states.get(id);
+        return st ? `${E.isUnavailable(st) ? 0 : 1}|${st.attributes?.friendly_name ?? ''}` : undefined;
+    }
+
+    _snapshotMembership() {
+        this._membership = new Map();
+        for (const id of this._ctx.client.states.keys())
+            this._membership.set(id, this._membershipOf(id));
+    }
+
+    _membershipMayHaveChanged(changedIds) {
+        return changedIds.some(id => this._membershipOf(id) !== this._membership?.get(id));
+    }
+
     // Rebuilds when section membership changed, otherwise syncs the changed rows
     update(changedIds) {
-        if (this._ctx.client.registryLoaded) {
+        // resolveSections() sorts every section and Home Assistant sends about two events per second for all the
+        // entities: it is only run when one of the changed entities could change the membership.
+        if (this._ctx.client.registryLoaded && this._membershipMayHaveChanged(changedIds)) {
             const key = JSON.stringify(this._resolve().map(s => [s.ref, s.entities]));
+            this._snapshotMembership();
             if (key !== this._sectionsKey) {
                 this.rebuild();
                 return;
