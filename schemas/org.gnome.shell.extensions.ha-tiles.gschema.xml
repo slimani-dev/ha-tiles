@@ -46,5 +46,96 @@
       <default>false</default>
       <summary>Debug logging</summary>
     </key>
+    <key name="entity-shortcuts" type="as">
+      <default>[]</default>
+      <summary>Per-entity keyboard shortcuts</summary>
+      <description>Each entry is "entity_id" followed by a tab and the accelerator, e.g. "light.living_room_l1&#9;&lt;Super&gt;1".</description>
+    </key>
+    <key name="shortcut-osd" type="b">
+      <default>true</default>
+      <summary>Show an on-screen display when a shortcut is used</summary>
+      <description>Shows the icon and state of the tile or entity, like the volume overlay.</description>
+    </key>
+    <key name="ha-tiles-shortcut-1" type="as">
+      <default>[]</default>
+      <summary>Shortcut slot 1</summary>
+      <description>Internal slot; filled from the tiles and entity shortcuts settings.</description>
+    </key>
+    <key name="ha-tiles-shortcut-2" type="as">
+      <default>[]</default>
+      <summary>Shortcut slot 2</summary>
+    </key>
+    <key name="ha-tiles-shortcut-3" type="as">
+      <default>[]</default>
+      <summary>Shortcut slot 3</summary>
+    </key>
+    <key name="ha-tiles-shortcut-4" type="as">
+      <default>[]</default>
+      <summary>Shortcut slot 4</summary>
+    </key>
+    <key name="ha-tiles-shortcut-5" type="as">
+      <default>[]</default>
+      <summary>Shortcut slot 5</summary>
+    </key>
+    <key name="ha-tiles-shortcut-6" type="as">
+      <default>[]</default>
+      <summary>Shortcut slot 6</summary>
+    </key>
+    <key name="ha-tiles-shortcut-7" type="as">
+      <default>[]</default>
+      <summary>Shortcut slot 7</summary>
+    </key>
+    <key name="ha-tiles-shortcut-8" type="as">
+      <default>[]</default>
+      <summary>Shortcut slot 8</summary>
+    </key>
+    <key name="ha-tiles-shortcut-9" type="as">
+      <default>[]</default>
+      <summary>Shortcut slot 9</summary>
+    </key>
+    <key name="ha-tiles-shortcut-10" type="as">
+      <default>[]</default>
+      <summary>Shortcut slot 10</summary>
+    </key>
+    <key name="ha-tiles-shortcut-11" type="as">
+      <default>[]</default>
+      <summary>Shortcut slot 11</summary>
+    </key>
+    <key name="ha-tiles-shortcut-12" type="as">
+      <default>[]</default>
+      <summary>Shortcut slot 12</summary>
+    </key>
+    <key name="ha-tiles-shortcut-13" type="as">
+      <default>[]</default>
+      <summary>Shortcut slot 13</summary>
+    </key>
+    <key name="ha-tiles-shortcut-14" type="as">
+      <default>[]</default>
+      <summary>Shortcut slot 14</summary>
+    </key>
+    <key name="ha-tiles-shortcut-15" type="as">
+      <default>[]</default>
+      <summary>Shortcut slot 15</summary>
+    </key>
+    <key name="ha-tiles-shortcut-16" type="as">
+      <default>[]</default>
+      <summary>Shortcut slot 16</summary>
+    </key>
+    <key name="ha-tiles-shortcut-17" type="as">
+      <default>[]</default>
+      <summary>Shortcut slot 17</summary>
+    </key>
+    <key name="ha-tiles-shortcut-18" type="as">
+      <default>[]</default>
+      <summary>Shortcut slot 18</summary>
+    </key>
+    <key name="ha-tiles-shortcut-19" type="as">
+      <default>[]</default>
+      <summary>Shortcut slot 19</summary>
+    </key>
+    <key name="ha-tiles-shortcut-20" type="as">
+      <default>[]</default>
+      <summary>Shortcut slot 20</summary>
+    </key>
   </schema>
 </schemalist>

@@ -62,6 +62,63 @@ function smartHomeConnections() {
 
 const escape = text => GLib.markup_escape_text(text, -1);
 
+// GTK only finds icons through icon themes, so lay the bundled and cached
+// Material Design Icons out as one; then the preferences window can use the
+// same names as the tiles (e.g. "lightbulb-symbolic").
+function registerIconTheme(extensionPath) {
+    const themeDir = GLib.build_filenamev([GLib.get_user_cache_dir(), 'ha-tiles', 'prefs']);
+    const actionsDir = GLib.build_filenamev([themeDir, 'hicolor', 'scalable', 'actions']);
+    GLib.mkdir_with_parents(actionsDir, 0o755);
+
+    for (const sourceDir of [
+        GLib.build_filenamev([extensionPath, 'icons', 'mdi']),
+        GLib.build_filenamev([GLib.get_user_cache_dir(), 'ha-tiles', 'mdi']),
+    ]) {
+        if (!GLib.file_test(sourceDir, GLib.FileTest.IS_DIR))
+            continue;
+        let enumerator;
+        try {
+            enumerator = Gio.File.new_for_path(sourceDir)
+                .enumerate_children('standard::name,standard::type', Gio.FileQueryInfoFlags.NONE, null);
+        } catch {
+            continue;
+        }
+        let info;
+        while ((info = enumerator.next_file(null)) !== null) {
+            const fileName = info.get_name();
+            if (info.get_file_type() !== Gio.FileType.REGULAR || !fileName.endsWith('-symbolic.svg'))
+                continue;
+            const target = Gio.File.new_for_path(GLib.build_filenamev([actionsDir, fileName]));
+            if (target.query_exists(null))
+                continue;
+            try {
+                Gio.File.new_for_path(GLib.build_filenamev([sourceDir, fileName]))
+                    .copy(target, Gio.FileCopyFlags.OVERWRITE, null, null);
+            } catch {
+                // an unreadable icon falls back to the system default
+            }
+        }
+    }
+
+    const iconTheme = Gtk.IconTheme.get_for_display(Gdk.Display.get_default());
+    if (!iconTheme.get_search_path().includes(themeDir))
+        iconTheme.add_search_path(themeDir);
+}
+
+const safeIconName = name => (name && /^[a-z0-9-]+$/.test(name) ? name : 'applications-system');
+
+function iconImage(name) {
+    return new Gtk.Image({
+        icon_name: `${safeIconName(name)}-symbolic`,
+        pixel_size: 20,
+        valign: Gtk.Align.CENTER,
+    });
+}
+
+function setIcon(image, name) {
+    image.icon_name = `${safeIconName(name)}-symbolic`;
+}
+
 const CSS = `
 .haqs-badge {
     background-color: var(--accent-bg-color);
@@ -168,10 +225,146 @@ function button(label, {icon = null, css = []} = {}) {
     return b;
 }
 
+// The capture dialog lives outside the class so the connections it makes are
+// tied to the transient window rather than to the row's lifecycle.
+function openShortcutEditor(row) {
+    if (row._editor) {
+        row._editor.present();
+        return;
+    }
+    const content = new Adw.StatusPage({
+        title: 'New shortcut',
+        description: row.subtitle || 'Press the keys to use',
+        icon_name: 'preferences-desktop-keyboard-shortcuts-symbolic',
+    });
+    const editor = new Adw.Window({
+        modal: true,
+        hide_on_close: true,
+        transient_for: row.get_root(),
+        width_request: 420,
+        height_request: 280,
+        content,
+    });
+    row._editor = editor;
+    const controller = new Gtk.EventControllerKey();
+    editor.add_controller(controller);
+    controller.connect('key-pressed', (_c, keyval, keycode, state) => {
+        row._onKeyPressed(keyval, keycode, state);
+        return Gdk.EVENT_STOP;
+    });
+    editor.connect('destroy', () => {
+        if (row._editor === editor)
+            row._editor = null;
+    });
+    editor.present();
+}
+
+// A row that records a key combination. Adapted from the Caffeine extension's
+// shortcut widget; validation follows GNOME Control Center's keyboard panel.
+const ShortcutRow = GObject.registerClass(
+class ShortcutRow extends Adw.ActionRow {
+    constructor({title, subtitle = '', accelerator = '', onChanged}) {
+        super({title, subtitle, activatable: true});
+        this._accelerator = accelerator;
+        this._onChanged = onChanged;
+        this._editor = null;
+        this._label = new Gtk.ShortcutLabel({
+            accelerator,
+            disabled_text: 'New shortcut…',
+            valign: Gtk.Align.CENTER,
+        });
+        this.add_suffix(this._label);
+        this.connect('activated', () => this._capture());
+    }
+
+    _capture() {
+        openShortcutEditor(this);
+    }
+
+    _onKeyPressed(keyval, keycode, state) {
+        let mask = state & Gtk.accelerator_get_default_mod_mask();
+        mask &= ~Gdk.ModifierType.LOCK_MASK;
+
+        if (!mask && keyval === Gdk.KEY_Escape) {
+            this._closeEditor();
+            return;
+        }
+        if (!mask && keyval === Gdk.KEY_BackSpace) {
+            this._save();
+            return;
+        }
+        if (!this._isValidBinding(mask, keycode, keyval) || !this._isValidAccel(mask, keyval))
+            return;
+        this._save(keyval, keycode, mask);
+    }
+
+    _closeEditor() {
+        const editor = this._editor;
+        this._editor = null;
+        editor?.destroy();
+    }
+
+    _save(keyval = 0, keycode = 0, mask = 0) {
+        const accelerator = keyval || keycode
+            ? Gtk.accelerator_name_with_keycode(null, keyval, keycode, mask)
+            : '';
+        this._closeEditor();
+        if (accelerator === this._accelerator)
+            return;
+        this._accelerator = accelerator;
+        this._label.accelerator = accelerator;
+        this._onChanged(accelerator);
+    }
+
+    // https://gitlab.gnome.org/GNOME/gnome-control-center/-/blob/main/panels/keyboard/keyboard-shortcuts.c
+    _keyvalIsForbidden(keyval) {
+        return [
+            Gdk.KEY_Home,
+            Gdk.KEY_Left,
+            Gdk.KEY_Up,
+            Gdk.KEY_Right,
+            Gdk.KEY_Down,
+            Gdk.KEY_Page_Up,
+            Gdk.KEY_Page_Down,
+            Gdk.KEY_End,
+            Gdk.KEY_Tab,
+            Gdk.KEY_KP_Tab,
+            Gdk.KEY_ISO_Left_Tab,
+            Gdk.KEY_BackSpace,
+            Gdk.KEY_Sys_Req,
+            Gdk.KEY_Print,
+            Gdk.KEY_KP_Enter,
+            Gdk.KEY_Return,
+            Gdk.KEY_Mode_switch,
+        ].includes(keyval);
+    }
+
+    _isValidBinding(mask, keycode, keyval) {
+        return !(mask === 0 || (mask === Gdk.ModifierType.SHIFT_MASK && keycode !== 0 &&
+            ((keyval >= Gdk.KEY_a && keyval <= Gdk.KEY_z) ||
+                (keyval >= Gdk.KEY_A && keyval <= Gdk.KEY_Z) ||
+                (keyval >= Gdk.KEY_0 && keyval <= Gdk.KEY_9) ||
+                (keyval >= Gdk.KEY_kana_fullstop && keyval <= Gdk.KEY_semivoicedsound) ||
+                (keyval >= Gdk.KEY_Arabic_comma && keyval <= Gdk.KEY_Arabic_sukun) ||
+                (keyval >= Gdk.KEY_Serbian_dje && keyval <= Gdk.KEY_Cyrillic_HARDSIGN) ||
+                (keyval >= Gdk.KEY_Greek_ALPHAaccent && keyval <= Gdk.KEY_Greek_omega) ||
+                (keyval >= Gdk.KEY_hebrew_doublelowline && keyval <= Gdk.KEY_hebrew_taf) ||
+                (keyval >= Gdk.KEY_Thai_kokai && keyval <= Gdk.KEY_Thai_lekkao) ||
+                (keyval >= Gdk.KEY_Hangul_Kiyeog && keyval <= Gdk.KEY_Hangul_J_YeorinHieuh) ||
+                (keyval === Gdk.KEY_space && mask === 0) || this._keyvalIsForbidden(keyval)))
+        );
+    }
+
+    _isValidAccel(mask, keyval) {
+        return Gtk.accelerator_valid(keyval, mask) || (keyval === Gdk.KEY_Tab && mask !== 0);
+    }
+});
+
 export default class HaTilesPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
         this._settings = this.getSettings();
         this._window = window;
+        registerIconTheme(this.path);
 
         const css = new Gtk.CssProvider();
         css.load_from_string(CSS);
@@ -181,16 +374,29 @@ export default class HaTilesPreferences extends ExtensionPreferences {
 
         this._client = new HaClient({subscribe: false});
         window.connect('close-request', () => {
-            this._client.destroy();
+            this._client?.destroy();
+            this._client = null;
+            this._settings = null;
+            this._window = null;
+            this._tilesPage = null;
+            this._shortcutsPage = null;
+            this._groupsPage = null;
+            this._displayPage = null;
+            this._dynamicGroups = null;
+            this._expanded = null;
+            this._statusRow = null;
+            this._statusIcon = null;
             return false;
         });
 
         this._tilesPage = new Adw.PreferencesPage({title: 'Tiles', icon_name: 'view-grid-symbolic'});
+        this._shortcutsPage = new Adw.PreferencesPage({title: 'Shortcuts', icon_name: 'preferences-desktop-keyboard-shortcuts-symbolic'});
         this._groupsPage = new Adw.PreferencesPage({title: 'Groups', icon_name: 'view-list-symbolic'});
         this._displayPage = new Adw.PreferencesPage({title: 'Display', icon_name: 'preferences-desktop-display-symbolic'});
 
         window.add(this._buildConnectionPage());
         window.add(this._tilesPage);
+        window.add(this._shortcutsPage);
         window.add(this._groupsPage);
         window.add(this._displayPage);
 
@@ -215,11 +421,15 @@ export default class HaTilesPreferences extends ExtensionPreferences {
         this._setStatus('Connecting…', 'content-loading-symbolic');
         this._client.configure(url, token);
         this._client.whenReady(10).then(() => {
+            if (!this._client)
+                return;
             const c = this._client;
             this._setStatus(`Connected to ${c.config?.location_name ?? 'Home Assistant'} · Home Assistant ${c.config?.version ?? ''} · ${c.states.size} entities, ${c.areas.size} areas`,
                 'emblem-ok-symbolic');
             this._refreshAll();
         }).catch(e => {
+            if (!this._client)
+                return;
             this._setStatus(`Could not connect: ${e.message}`, 'dialog-error-symbolic');
             this._client.configure('', '');
         });
@@ -292,6 +502,7 @@ export default class HaTilesPreferences extends ExtensionPreferences {
 
     _refreshAll() {
         this._refreshTiles();
+        this._refreshShortcuts();
         this._refreshGroups();
         this._refreshDisplay();
     }
@@ -370,6 +581,8 @@ export default class HaTilesPreferences extends ExtensionPreferences {
     }
 
     _setStatus(text, icon) {
+        if (!this._statusRow)
+            return;
         this._statusRow.subtitle = GLib.markup_escape_text(text, -1);
         this._statusIcon.icon_name = icon;
     }
@@ -420,9 +633,26 @@ export default class HaTilesPreferences extends ExtensionPreferences {
         this._replaceGroups(this._tilesPage, 'tiles', groups);
     }
 
+    // The icon the tile would show: its own choice, else its area, else its
+    // first target entity, matching HaTile._tileIcon()
+    _tileIconName(tile) {
+        if (tile.icon && tile.icon !== 'auto')
+            return tile.icon.replace(/^mdi:/, '');
+        if (this._ready) {
+            const target = E.resolveTarget(this._client, tile.primary);
+            if (target?.areaId && this._client.areas.get(target.areaId)?.icon)
+                return E.areaIconOf(this._client, target.areaId);
+            if (target?.ids.length)
+                return E.entityIcon(this._client, target.ids[0]);
+        }
+        return 'home-assistant';
+    }
+
     _tileRow(tiles, tile, save) {
         const expander = new Adw.ExpanderRow({title: escape(tile.title || 'Untitled'), subtitle: this._tileSummary(tile)});
         this._trackExpanded(expander, `tile:${tile.id}`);
+        const tileIcon = iconImage(this._tileIconName(tile));
+        expander.add_prefix(tileIcon);
         const resummarize = () => {
             expander.title = escape(tile.title || 'Untitled');
             expander.subtitle = this._tileSummary(tile);
@@ -448,6 +678,7 @@ export default class HaTilesPreferences extends ExtensionPreferences {
         icon.connect('changed', () => {
             tile.icon = icon.text.trim() || 'auto';
             save();
+            setIcon(tileIcon, this._tileIconName(tile));
         });
         expander.add_row(icon);
 
@@ -492,6 +723,7 @@ export default class HaTilesPreferences extends ExtensionPreferences {
                 }
                 save();
                 resummarize();
+                setIcon(tileIcon, this._tileIconName(tile));
             });
             expander.add_row(primary);
             expander.add_row(this._subpageRow('Sections', 'Which areas and groups the menu shows, and their order',
@@ -513,6 +745,21 @@ export default class HaTilesPreferences extends ExtensionPreferences {
             save();
         });
         expander.add_row(indicator);
+
+        expander.add_row(new ShortcutRow({
+            title: 'Keyboard shortcut',
+            subtitle: 'Toggles this tile’s button from anywhere',
+            accelerator: tile.shortcut ?? '',
+            onChanged: accelerator => {
+                if (this._shortcutTaken(accelerator, {tileId: tile.id})) {
+                    this._toastDuplicate();
+                    this._refreshTiles();
+                    return;
+                }
+                tile.shortcut = accelerator;
+                save();
+            },
+        }));
         return expander;
     }
 
@@ -803,6 +1050,125 @@ export default class HaTilesPreferences extends ExtensionPreferences {
     }
     //#endregion Groups page
 
+    //#region Shortcuts page
+    // Entity shortcuts are stored as "entity_id<TAB>accelerator"; the shell
+    // registers them together with the per-tile shortcuts.
+    _entityShortcuts() {
+        return this._settings.get_strv('entity-shortcuts').map(entry => {
+            const index = entry.indexOf('\t');
+            return index < 0
+                ? {entityId: entry, accelerator: ''}
+                : {entityId: entry.slice(0, index), accelerator: entry.slice(index + 1)};
+        }).filter(entry => entry.entityId);
+    }
+
+    _saveEntityShortcuts(shortcuts) {
+        this._settings.set_strv('entity-shortcuts',
+            shortcuts.map(({entityId, accelerator}) => `${entityId}\t${accelerator}`));
+    }
+
+    _shortcutTaken(accelerator, {tileId = null, entityId = null} = {}) {
+        if (!accelerator)
+            return false;
+        for (const tile of this._load('tiles')) {
+            if (tile.id !== tileId && tile.shortcut === accelerator)
+                return true;
+        }
+        for (const entry of this._entityShortcuts()) {
+            if (entry.entityId !== entityId && entry.accelerator === accelerator)
+                return true;
+        }
+        return false;
+    }
+
+    _toastDuplicate() {
+        this._window.add_toast(new Adw.Toast({title: 'That shortcut is already used'}));
+    }
+
+    _refreshShortcuts() {
+        const result = [];
+        const shortcuts = this._entityShortcuts();
+
+        const list = new Adw.PreferencesGroup({
+            title: 'Entity switches',
+            description: 'Toggle a single entity from anywhere, whether or not its tile menu is open.',
+        });
+        if (!shortcuts.length) {
+            list.add(new Adw.ActionRow({
+                title: 'No entity shortcuts',
+                subtitle: 'Add an entity, then record a key combination for it.',
+                activatable: false,
+            }));
+        }
+        for (const entry of shortcuts) {
+            const row = new ShortcutRow({
+                title: this._ready ? escape(E.friendlyName(this._client, entry.entityId)) : escape(entry.entityId),
+                subtitle: this._ready ? escape(this._entitySubtitle(entry.entityId)) : '',
+                accelerator: entry.accelerator,
+                onChanged: accelerator => {
+                    if (this._shortcutTaken(accelerator, {entityId: entry.entityId})) {
+                        this._toastDuplicate();
+                        this._refreshShortcuts();
+                        return;
+                    }
+                    entry.accelerator = accelerator;
+                    this._saveEntityShortcuts(shortcuts);
+                },
+            });
+            const remove = button('Remove shortcut', {icon: 'user-trash-symbolic'});
+            remove.connect('clicked', () => {
+                this._saveEntityShortcuts(shortcuts.filter(s => s !== entry));
+                this._refreshShortcuts();
+            });
+            row.add_prefix(iconImage(this._ready ? E.entityIcon(this._client, entry.entityId) : null));
+            row.add_suffix(remove);
+            list.add(row);
+        }
+
+        if (this._ready) {
+            const add = new Adw.ButtonRow({title: 'Add entity shortcut'});
+            add.connect('activated', () => this._pushSubpage('Add entity shortcut',
+                () => this._entityShortcutChoices(), () => this._refreshShortcuts()));
+            list.add(add);
+        }
+        result.push(list);
+
+        if (!this._ready)
+            result.push(this._notConnectedGroup('entities to toggle'));
+        this._replaceGroups(this._shortcutsPage, 'shortcuts', result);
+    }
+
+    _entityShortcutChoices() {
+        const existing = new Set(this._entityShortcuts().map(s => s.entityId));
+        const rows = this._entitiesSorted(id => !existing.has(id) &&
+                (E.isToggleable(id) || ['cover', 'scene', 'script', 'button'].includes(E.domainOf(id))))
+            .map(id => {
+                const row = new Adw.ActionRow({
+                    title: escape(E.friendlyName(this._client, id)),
+                    subtitle: escape(this._entitySubtitle(id)),
+                    activatable: true,
+                });
+                row.add_prefix(iconImage(E.entityIcon(this._client, id)));
+                row.add_suffix(new Gtk.Image({icon_name: 'list-add-symbolic'}));
+                row.connect('activated', () => {
+                    const shortcuts = this._entityShortcuts();
+                    shortcuts.push({entityId: id, accelerator: ''});
+                    this._saveEntityShortcuts(shortcuts);
+                    this._window.pop_subpage?.();
+                });
+                return row;
+            });
+        const list = new Adw.PreferencesGroup({
+            title: 'Entities',
+            description: rows.length
+                ? 'Choose an entity, then record its shortcut on the Shortcuts page.'
+                : 'Every supported entity already has a shortcut.',
+        });
+        rows.forEach(row => list.add(row));
+        return [searchGroup(rows), list];
+    }
+    //#endregion Shortcuts page
+
     //#region Display page
     _refreshDisplay() {
         const result = [];
@@ -828,6 +1194,7 @@ export default class HaTilesPreferences extends ExtensionPreferences {
             ['group-controls', 'Section controls', 'A switch for sections with two or more toggleable members; a brightness slider or color picker only when two or more lights support it'],
             ['hide-unavailable', 'Hide unavailable entities', ''],
             ['show-ha-hidden', 'Show entities hidden in Home Assistant', 'Hidden entities are usually duplicates, e.g. the switch behind a light'],
+            ['shortcut-osd', 'Shortcut overlay', 'Show the icon and state on screen, like the volume overlay, when a keyboard shortcut is used'],
             ['debug', 'Debug logging', 'Log connection details to the system journal'],
         ];
         for (const [key, title, subtitle] of switches) {

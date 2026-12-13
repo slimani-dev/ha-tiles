@@ -29,6 +29,10 @@ single entity, open its arrow for a menu of everything in the sections you picke
   Section headers get combined controls only when two or more members support them.
 - **Device cards.** Devices with several entities are grouped under their name, with their
   battery level in the header.
+- **Keyboard shortcuts.** Give a tile button a shortcut to toggle its area, device or entity
+  from anywhere, and give individual entities their own toggle shortcuts in Preferences →
+  Shortcuts. Shortcuts are recorded in the preferences window and show the same icon-and-state
+  overlay as the volume keys.
 - **Home Assistant icons.** Material Design Icons, as used by Home Assistant, rendered as
   GNOME symbolic icons. Common icons are bundled; others are downloaded once and cached.
 - **Settings that read your home.** Pick areas, devices and entities by name, with search.
@@ -42,7 +46,7 @@ single entity, open its arrow for a menu of everything in the sections you picke
 
 ## Requirements
 
-- GNOME Shell 48, 49, 50 or 51
+- GNOME Shell 48, 49 or 50
 - Home Assistant with a [long-lived access token](https://developers.home-assistant.io/docs/auth_api/#long-lived-access-token)
   (in Home Assistant: your profile → Security → Long-lived access tokens)
 
@@ -70,10 +74,17 @@ button in any tile's menu.
 2. **Tiles:** add a tile, choose what its **Tile button** switches (an area, a device or an
    entity), and under **Sections** pick which areas and groups its menu shows. Drag to set
    their order. A tile without sections has no menu and works as a plain toggle.
-3. **Groups** (optional): create custom groups from devices or single entities. Under
+3. **Shortcuts:** on a tile, record a **Keyboard shortcut** to toggle its button from
+   anywhere. On the **Shortcuts** page, add individual entities and record their own toggle
+   shortcuts. Both show the usual volume-style overlay with the entity icon and new state;
+   turn it off under **Display → Behaviour → Shortcut overlay**.
+4. **Groups** (optional): create custom groups from devices or single entities. Under
    **Members**, drag them into order and open a device to choose which of its entities show.
-4. **Display:** choose which kinds of entities area sections show, whether section headers
+5. **Display:** choose which kinds of entities area sections show, whether section headers
    get combined controls, and hide entities you never want to see.
+
+Tiles, groups and shortcut rows show the same Home Assistant (Material Design) icons as
+the tiles and menus, so entities with the same name are easy to tell apart.
 
 <p align="center">
   <img src="docs/screenshots/groups.png" width="32%" alt="Custom group settings with a member count badge">
@@ -92,7 +103,12 @@ button in any tile's menu.
   rows and headers; `lib/color.js` draws the color wheel and temperature bar with cairo.
 - **Icons:** `lib/icons.js` looks up Material Design Icons in `icons/mdi` (bundled), then
   `~/.cache/ha-tiles/mdi`, then downloads them from the `@mdi/svg` package on jsDelivr.
-  `make icons` refreshes the bundled set.
+  `make icons` refreshes the bundled set. Preferences register the same icons as a small
+  local icon theme, so the settings pages show them too.
+- **Shortcuts:** keybindings must be backed by a GSettings key, so `extension.js` registers
+  tile and entity accelerators on fixed schema slots. The accelerators themselves live with
+  the tiles and in `entity-shortcuts`; the shortcut overlay is drawn with
+  `Main.osdWindowManager`, like the volume keys.
 
 Your URL and token are stored in GSettings (dconf) under
 `/org/gnome/shell/extensions/ha-tiles/`, readable by your user only.

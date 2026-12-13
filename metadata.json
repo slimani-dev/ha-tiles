@@ -1,7 +1,7 @@
 {
   "uuid": "ha-tiles@slimani.dev",
   "name": "Home Assistant Tiles",
-  "description": "Control Home Assistant from GNOME Quick Settings. Live updates over a single WebSocket subscription, Home Assistant areas and icons, custom groups, and controls that follow what each device supports: switches, brightness, color, color temperature, covers, fans, numbers and sensors.",
+  "description": "Control Home Assistant from GNOME Quick Settings. Live updates over a single WebSocket subscription, Home Assistant areas and icons, custom groups, keyboard shortcuts with an on-screen overlay, and controls that follow what each device supports: switches, brightness, color, color temperature, covers, fans, numbers and sensors.",
   "shell-version": [
     "48",
     "49",
@@ -9,5 +9,5 @@
   ],
   "settings-schema": "org.gnome.shell.extensions.ha-tiles",
   "url": "https://github.com/slimani-dev/ha-tiles",
-  "version-name": "1.0"
+  "version-name": "1.1"
 }
