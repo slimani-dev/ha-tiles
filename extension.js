@@ -22,6 +22,7 @@ import {QuickMenuToggle, SystemIndicator} from 'resource:///org/gnome/shell/ui/q
 import {HaClient, State} from './lib/haClient.js';
 import {IconCache} from './lib/icons.js';
 import * as E from './lib/entities.js';
+import {MAX_SHORTCUTS} from './lib/shortcuts.js';
 import {DeviceHeaderItem, EntityItem, SectionHeaderItem} from './lib/widgets.js';
 
 const DEFAULT_TILE = {id: 'default', title: 'Home Assistant', icon: 'mdi:home-assistant', primary: '', sections: 'all', wide: false, indicator: false};
@@ -29,7 +30,6 @@ const DEFAULT_TILE = {id: 'default', title: 'Home Assistant', icon: 'mdi:home-as
 // Keybindings must be backed by a schema key, so tiles and entities share a
 // pool of fixed slot keys; their accelerators live in the tiles and
 // entity-shortcuts settings.
-const MAX_SHORTCUTS = 20;
 const SHELL_VERSION = Number.parseInt(Config.PACKAGE_VERSION, 10);
 
 function splitEntityShortcut(entry) {
@@ -276,17 +276,25 @@ class HaTile extends QuickMenuToggle {
         const anyOn = ids.some(id => E.isOn(client.states.get(id)));
         this.checked = !anyOn; // optimistic
         if (target)
-            client.callService('homeassistant', anyOn ? 'turn_off' : 'turn_on', ids);
-        else
-            client.callService('light', anyOn ? 'turn_off' : 'turn_on', ids);
+            return client.callService('homeassistant', anyOn ? 'turn_off' : 'turn_on', ids);
+        return client.callService('light', anyOn ? 'turn_off' : 'turn_on', ids);
     }
 
     // What a keyboard shortcut overlay shows for this tile: its current state
-    // and, for a single light, the level after the toggle
+    // and, for a single light, the level after the toggle. empty is set when
+    // the tile has nothing to switch.
     osdInfo() {
         const {client} = this._ctx;
         const target = E.resolveTarget(client, this._config.primary);
         const ids = target ? target.ids : this._toggleIds;
+        const title = this._config.title || 'Home Assistant';
+        if (!ids.length) {
+            return {
+                title,
+                empty: true,
+                icon: this._ctx.icons.lookup(this._tileIcon()),
+            };
+        }
         const on = ids.some(id => E.isOn(client.states.get(id)));
         let level = null;
         if (ids.length === 1 && E.domainOf(ids[0]) === 'light') {
@@ -295,16 +303,18 @@ class HaTile extends QuickMenuToggle {
             level = on ? 0 : pct;
         }
         return {
-            title: this._config.title || 'Home Assistant',
+            title,
+            empty: false,
             on,
             level,
             icon: this._ctx.icons.lookup(this._tileIcon(!on)),
         };
     }
 
-    // What a keyboard shortcut does: the same as clicking the tile button
+    // What a keyboard shortcut does: the same as clicking the tile button.
+    // Returns the service call promise, or undefined when there is nothing to switch.
     toggle() {
-        this._onClicked();
+        return this._onClicked();
     }
 
 });
@@ -342,6 +352,7 @@ export default class HaTilesExtension extends Extension {
             if (this._settings?.get_boolean('debug'))
                 console.log(`[Home Assistant Tiles] ${msg}`);
         };
+        this._log = log;
 
         this._client = new HaClient({log});
         this._icons = new IconCache(GLib.build_filenamev([this.path, 'icons', 'mdi']));
@@ -410,6 +421,7 @@ export default class HaTilesExtension extends Extension {
         this._client = null;
         this._icons = null;
         this._ctx = null;
+        this._log = null;
         this._settings = null;
     }
 
@@ -462,13 +474,23 @@ export default class HaTilesExtension extends Extension {
         const actions = [];
         for (const indicator of this._indicators) {
             const accelerator = indicator.tile.config.shortcut?.trim();
-            if (accelerator)
-                actions.push({accelerator, handler: () => this._toggleTile(indicator.tile)});
+            if (accelerator) {
+                actions.push({
+                    accelerator,
+                    name: indicator.tile.config.title || 'Home Assistant',
+                    handler: () => this._toggleTile(indicator.tile),
+                });
+            }
         }
         for (const entry of this._settings.get_strv('entity-shortcuts')) {
             const [entityId, accelerator] = splitEntityShortcut(entry);
             if (entityId && accelerator)
-                actions.push({accelerator, handler: () => this._toggleEntity(entityId)});
+                actions.push({accelerator, name: entityId, handler: () => this._toggleEntity(entityId)});
+        }
+        if (actions.length > MAX_SHORTCUTS) {
+            const skipped = actions.slice(MAX_SHORTCUTS)
+                .map(action => `${action.accelerator} (${action.name})`).join(', ');
+            this._log?.(`Skipped shortcuts over ${MAX_SHORTCUTS}: ${skipped}`);
         }
         actions.slice(0, MAX_SHORTCUTS).forEach(({accelerator, handler}, index) => {
             const key = `ha-tiles-shortcut-${index + 1}`;
@@ -494,29 +516,35 @@ export default class HaTilesExtension extends Extension {
 
     // The same action as activating an entity row, plus the shortcut overlay
     _toggleEntity(entityId) {
-        const {client} = this._ctx;
+        const {client, icons} = this._ctx;
+        const name = E.friendlyName(client, entityId);
+        const currentIcon = icons.lookup(E.entityIcon(client, entityId));
+        if (client.state !== State.CONNECTED) {
+            this._showOsd(currentIcon, `${name}: Home Assistant not connected`);
+            return;
+        }
         const state = client.states.get(entityId);
         if (E.isUnavailable(state))
             return;
         const domain = E.domainOf(entityId);
         const on = E.isOn(state);
+        let request = null;
         if (E.isToggleable(entityId))
-            client.callService('homeassistant', on ? 'turn_off' : 'turn_on', entityId);
+            request = client.callService('homeassistant', on ? 'turn_off' : 'turn_on', entityId);
         else if (domain === 'cover')
-            client.callService('cover', 'toggle', entityId);
+            request = client.callService('cover', 'toggle', entityId);
         else if (domain === 'scene' || domain === 'script')
-            client.callService(domain, 'turn_on', entityId);
+            request = client.callService(domain, 'turn_on', entityId);
         else if (domain === 'button')
-            client.callService('button', 'press', entityId);
+            request = client.callService('button', 'press', entityId);
 
-        const icon = this._ctx.icons.lookup(E.entityIcon(client, entityId, {...state, state: on ? 'off' : 'on'}));
+        const icon = icons.lookup(E.entityIcon(client, entityId, {...state, state: on ? 'off' : 'on'}));
         let level = null;
         if (domain === 'light') {
             const brightness = state.attributes?.brightness;
             const pct = typeof brightness === 'number' ? brightness / 255 : 1;
             level = on ? 0 : pct;
         }
-        const name = E.friendlyName(client, entityId);
         let label;
         if (domain === 'scene' || domain === 'script')
             label = `${name} activated`;
@@ -527,17 +555,33 @@ export default class HaTilesExtension extends Extension {
         else
             label = `${name} ${on ? 'off' : 'on'}`;
         this._showOsd(icon, label, level);
+        request?.then(ok => {
+            if (!ok)
+                this._showOsd(currentIcon, `${name}: failed`);
+        });
     }
 
     _toggleTile(tile) {
         const info = tile.osdInfo();
-        tile.toggle();
+        if (this._ctx.client.state !== State.CONNECTED) {
+            this._showOsd(info.icon, `${info.title}: Home Assistant not connected`);
+            return;
+        }
+        if (info.empty) {
+            this._showOsd(info.icon, `${info.title}: nothing to switch`);
+            return;
+        }
+        const request = tile.toggle();
         this._showOsd(info.icon, `${info.title} ${info.on ? 'off' : 'on'}`, info.level);
+        request?.then(ok => {
+            if (!ok)
+                this._showOsd(info.icon, `${info.title}: failed`);
+        });
     }
 
-    // The shell's OSD ignores show() while it is fading out, which would lose a
-    // quick second press. Draw now, cancelling the fade when possible, and draw
-    // again shortly after as insurance for shells where the fade is unreachable.
+    // The shell's OSD ignores show() while it fades out (FADE_TIME is 100 ms
+    // in osdWindow.js), so draw now and again after the fade to make sure a
+    // quick second press still shows the new state.
     _showOsd(gicon, label, level = null) {
         if (!this._settings?.get_boolean('shortcut-osd'))
             return;
@@ -545,40 +589,22 @@ export default class HaTilesExtension extends Extension {
         this._drawOsd();
         if (this._osdRefreshId)
             GLib.Source.remove(this._osdRefreshId);
-        this._osdRefreshId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 150, () => {
+        this._osdRefreshId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 250, () => {
             this._osdRefreshId = 0;
             this._drawOsd();
             return GLib.SOURCE_REMOVE;
         });
     }
 
-    // The shell's OSD ignores show() while it is fading out. Detect that fade
-    // before showAll() resets the hide timer, then stop it and keep the window
-    // visible so the new state shows at once.
     _drawOsd() {
         if (!this._osd || !this._settings?.get_boolean('shortcut-osd'))
             return;
-        const windows = Main.osdWindowManager?._osdWindows;
-        const fadingOut = [];
-        if (Array.isArray(windows)) {
-            for (const window of windows) {
-                // _hideTimeoutId is 0 only while the fade-out runs
-                if (window?.visible && !window._hideTimeoutId)
-                    fadingOut.push(window);
-            }
-        }
-
         const {gicon, label, level} = this._osd;
         const maxLevel = level === null ? null : 1;
         if (SHELL_VERSION >= 49)
             Main.osdWindowManager.showAll(gicon, label, level, maxLevel);
         else
             Main.osdWindowManager.show(-1, gicon, label, level, maxLevel);
-
-        for (const window of fadingOut) {
-            window.remove_all_transitions();
-            window.opacity = 255;
-        }
     }
     //#endregion Keyboard shortcuts
 

@@ -16,9 +16,89 @@ import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/ex
 
 import {HaClient} from './lib/haClient.js';
 import * as E from './lib/entities.js';
+import {MAX_SHORTCUTS} from './lib/shortcuts.js';
 
 const SMART_HOME_UUID = 'smart-home@chlumskyvaclav.gmail.com';
 const MAIN_ENTITY_DOMAINS = new Set(['light', 'switch', 'fan', 'input_boolean', 'cover', 'automation', 'lock']);
+
+// GNOME's own keybinding schemas, checked before recording a shortcut
+const GNOME_KEYBINDING_SCHEMAS = [
+    'org.gnome.desktop.wm.keybindings',
+    'org.gnome.shell.keybindings',
+    'org.gnome.mutter.keybindings',
+    'org.gnome.mutter.wayland.keybindings',
+    'org.gnome.settings-daemon.plugins.media-keys',
+];
+
+// Gtk.accelerator_parse knows <Super> but not the X11-style <Mod4> GNOME
+// schemas sometimes use; normalise the modifier names before parsing
+function parseAccelerator(text) {
+    if (!text)
+        return null;
+    const normalized = text.trim()
+        .replace(/<Mod4>/gi, '<Super>')
+        .replace(/<Mod1>/gi, '<Alt>');
+    const [ok, keyval, mods] = Gtk.accelerator_parse(normalized);
+    if (!ok)
+        return null;
+    return {keyval, mods: mods & Gtk.accelerator_get_default_mod_mask()};
+}
+
+// The first GNOME keybinding using this accelerator, or null. Custom
+// shortcuts are checked too and reported by name.
+function gnomeShortcutKey(accelerator) {
+    const wanted = parseAccelerator(accelerator);
+    if (!wanted)
+        return null;
+    const source = Gio.SettingsSchemaSource.get_default();
+    for (const schemaId of GNOME_KEYBINDING_SCHEMAS) {
+        const schema = source.lookup(schemaId, true);
+        if (!schema)
+            continue;
+        let settings;
+        try {
+            settings = new Gio.Settings({settings_schema: schema});
+        } catch {
+            continue;
+        }
+        for (const key of schema.list_keys()) {
+            if (schema.get_key(key).get_value_type().dup_string() !== 'as')
+                continue;
+            for (const value of settings.get_strv(key)) {
+                const parsed = parseAccelerator(value);
+                if (parsed && parsed.keyval === wanted.keyval && parsed.mods === wanted.mods)
+                    return key;
+            }
+        }
+    }
+
+    const mediaKeys = source.lookup('org.gnome.settings-daemon.plugins.media-keys', true);
+    if (!mediaKeys)
+        return null;
+    let mediaSettings;
+    try {
+        mediaSettings = new Gio.Settings({settings_schema: mediaKeys});
+    } catch {
+        return null;
+    }
+    for (const path of mediaSettings.get_strv('custom-keybindings')) {
+        const schema = source.lookup('org.gnome.settings-daemon.plugins.media-keys.custom-keybinding', true);
+        if (!schema)
+            continue;
+        let settings;
+        try {
+            settings = new Gio.Settings({settings_schema: schema, path});
+        } catch {
+            continue;
+        }
+        const parsed = parseAccelerator(settings.get_string('binding'));
+        if (parsed && parsed.keyval === wanted.keyval && parsed.mods === wanted.mods) {
+            const name = settings.get_string('name');
+            return `Custom shortcut "${name || path}"`;
+        }
+    }
+    return null;
+}
 
 const newId = () => GLib.uuid_string_random().slice(0, 8);
 
@@ -751,8 +831,7 @@ export default class HaTilesPreferences extends ExtensionPreferences {
             subtitle: 'Toggles this tile’s button from anywhere',
             accelerator: tile.shortcut ?? '',
             onChanged: accelerator => {
-                if (this._shortcutTaken(accelerator, {tileId: tile.id})) {
-                    this._toastDuplicate();
+                if (!this._acceptShortcut(accelerator, {tileId: tile.id})) {
                     this._refreshTiles();
                     return;
                 }
@@ -1067,6 +1146,40 @@ export default class HaTilesPreferences extends ExtensionPreferences {
             shortcuts.map(({entityId, accelerator}) => `${entityId}\t${accelerator}`));
     }
 
+    // Tile and entity shortcuts with a non-empty accelerator, excluding one item
+    _shortcutCount({tileId = null, entityId = null} = {}) {
+        let count = 0;
+        for (const tile of this._load('tiles')) {
+            if (tile.id !== tileId && tile.shortcut?.trim())
+                count++;
+        }
+        for (const entry of this._entityShortcuts()) {
+            if (entry.entityId !== entityId && entry.accelerator)
+                count++;
+        }
+        return count;
+    }
+
+    // Whether a newly captured accelerator can be saved for this tile or entity
+    _acceptShortcut(accelerator, {tileId = null, entityId = null} = {}) {
+        if (!accelerator)
+            return true;
+        const gnomeKey = gnomeShortcutKey(accelerator);
+        if (gnomeKey) {
+            this._toast(`Already used by GNOME: ${gnomeKey}`);
+            return false;
+        }
+        if (this._shortcutTaken(accelerator, {tileId, entityId})) {
+            this._toastDuplicate();
+            return false;
+        }
+        if (this._shortcutCount({tileId, entityId}) >= MAX_SHORTCUTS) {
+            this._toast(`At most ${MAX_SHORTCUTS} shortcuts`);
+            return false;
+        }
+        return true;
+    }
+
     _shortcutTaken(accelerator, {tileId = null, entityId = null} = {}) {
         if (!accelerator)
             return false;
@@ -1081,8 +1194,12 @@ export default class HaTilesPreferences extends ExtensionPreferences {
         return false;
     }
 
+    _toast(title) {
+        this._window?.add_toast(new Adw.Toast({title}));
+    }
+
     _toastDuplicate() {
-        this._window.add_toast(new Adw.Toast({title: 'That shortcut is already used'}));
+        this._toast('That shortcut is already used');
     }
 
     _refreshShortcuts() {
@@ -1106,8 +1223,7 @@ export default class HaTilesPreferences extends ExtensionPreferences {
                 subtitle: this._ready ? escape(this._entitySubtitle(entry.entityId)) : '',
                 accelerator: entry.accelerator,
                 onChanged: accelerator => {
-                    if (this._shortcutTaken(accelerator, {entityId: entry.entityId})) {
-                        this._toastDuplicate();
+                    if (!this._acceptShortcut(accelerator, {entityId: entry.entityId})) {
                         this._refreshShortcuts();
                         return;
                     }
@@ -1126,10 +1242,18 @@ export default class HaTilesPreferences extends ExtensionPreferences {
         }
 
         if (this._ready) {
-            const add = new Adw.ButtonRow({title: 'Add entity shortcut'});
-            add.connect('activated', () => this._pushSubpage('Add entity shortcut',
-                () => this._entityShortcutChoices(), () => this._refreshShortcuts()));
-            list.add(add);
+            if (this._shortcutCount() >= MAX_SHORTCUTS) {
+                list.add(new Adw.ActionRow({
+                    title: `At most ${MAX_SHORTCUTS} shortcuts`,
+                    subtitle: 'Remove a tile or entity shortcut to free a slot.',
+                    activatable: false,
+                }));
+            } else {
+                const add = new Adw.ButtonRow({title: 'Add entity shortcut'});
+                add.connect('activated', () => this._pushSubpage('Add entity shortcut',
+                    () => this._entityShortcutChoices(), () => this._refreshShortcuts()));
+                list.add(add);
+            }
         }
         result.push(list);
 

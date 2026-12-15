@@ -77,7 +77,9 @@ button in any tile's menu.
 3. **Shortcuts:** on a tile, record a **Keyboard shortcut** to toggle its button from
    anywhere. On the **Shortcuts** page, add individual entities and record their own toggle
    shortcuts. Both show the usual volume-style overlay with the entity icon and new state;
-   turn it off under **Display → Behaviour → Shortcut overlay**.
+   turn it off under **Display → Behaviour → Shortcut overlay**. Up to 20 shortcuts can be
+   assigned (tiles and entities together); settings refuse a combination already used by
+   GNOME or by a custom shortcut.
 4. **Groups** (optional): create custom groups from devices or single entities. Under
    **Members**, drag them into order and open a device to choose which of its entities show.
 5. **Display:** choose which kinds of entities area sections show, whether section headers
@@ -106,9 +108,11 @@ the tiles and menus, so entities with the same name are easy to tell apart.
   `make icons` refreshes the bundled set. Preferences register the same icons as a small
   local icon theme, so the settings pages show them too.
 - **Shortcuts:** keybindings must be backed by a GSettings key, so `extension.js` registers
-  tile and entity accelerators on fixed schema slots. The accelerators themselves live with
-  the tiles and in `entity-shortcuts`; the shortcut overlay is drawn with
-  `Main.osdWindowManager`, like the volume keys.
+  tile and entity accelerators on fixed schema slots (up to 20, `MAX_SHORTCUTS` in
+  `lib/shortcuts.js`). The accelerators themselves live with the tiles and in
+  `entity-shortcuts`. The shortcut overlay is drawn with `Main.osdWindowManager`, like the
+  volume keys, and is redrawn after its fade-out so quick repeated presses still show the
+  latest state.
 
 Your URL and token are stored in GSettings (dconf) under
 `/org/gnome/shell/extensions/ha-tiles/`, readable by your user only.
